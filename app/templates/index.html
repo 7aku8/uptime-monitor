@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Status — Uptime Monitor{% endblock %}
+
+{% block content %}
+<h1>Status usług</h1>
+
+{% if not cards %}
+  <p class="muted">Brak aktywnych targetów. Dodaj je w <code>targets.yml</code>.</p>
+{% endif %}
+
+<div class="cards">
+  {% for c in cards %}
+  <article class="card">
+    <div class="card-head">
+      <h2 class="target-name">
+        <span class="dot {{ 'up' if c.is_up else 'down' }}"></span>
+        <a href="/target/{{ c.id }}">{{ c.name }}</a>
+      </h2>
+      <span class="status-label {{ 'up' if c.is_up else 'down' }}">
+        {{ 'UP' if c.is_up else 'DOWN' }}
+      </span>
+    </div>
+
+    <a class="url" href="{{ c.url }}" target="_blank" rel="noopener">{{ c.url }}</a>
+
+    {% if not c.is_up and c.down_since %}
+      <p class="down-since">Down {{ c.down_since | relative_time }}</p>
+    {% endif %}
+
+    <div class="uptime-row">
+      <div><span class="u-val">{{ c.uptime_24h | fmt_pct }}</span><span class="u-lbl">24h</span></div>
+      <div><span class="u-val">{{ c.uptime_7d | fmt_pct }}</span><span class="u-lbl">7d</span></div>
+      <div><span class="u-val">{{ c.uptime_30d | fmt_pct }}</span><span class="u-lbl">30d</span></div>
+    </div>
+
+    <div class="bar">
+      {% for b in c.bar %}
+        <span class="tick {{ 'up' if b.is_up else 'down' }}" title="{{ b.title }}"></span>
+      {% endfor %}
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% endblock %}

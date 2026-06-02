@@ -1,0 +1,11 @@
+targets:
+  - name: Politechnika Rzeszowska
+    url: https://w.prz.edu.pl
+    check_interval_s: 60
+    fail_threshold: 2
+    timeout_s: 10
+  - name: P100
+    url: https://p100.io
+  - name: Example failing
+    url: https://httpstat.us/500
+    check_interval_s: 30

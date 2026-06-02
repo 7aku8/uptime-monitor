@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}{{ target.name }} — Uptime Monitor{% endblock %}
+
+{% block content %}
+<p><a href="/" class="muted">← wszystkie usługi</a></p>
+
+<div class="card-head">
+  <h1 class="target-name">
+    <span class="dot {{ 'up' if is_up else 'down' }}"></span>
+    {{ target.name }}
+  </h1>
+  <span class="status-label {{ 'up' if is_up else 'down' }}">
+    {{ 'UP' if is_up else 'DOWN' }}
+  </span>
+</div>
+
+<a class="url" href="{{ target.url }}" target="_blank" rel="noopener">{{ target.url }}</a>
+
+{% if not is_up and down_since %}
+  <p class="down-since">Down {{ down_since | relative_time }}</p>
+{% endif %}
+
+<div class="uptime-row wide">
+  <div><span class="u-val">{{ uptime_24h | fmt_pct }}</span><span class="u-lbl">24h</span></div>
+  <div><span class="u-val">{{ uptime_7d | fmt_pct }}</span><span class="u-lbl">7d</span></div>
+  <div><span class="u-val">{{ uptime_30d | fmt_pct }}</span><span class="u-lbl">30d</span></div>
+</div>
+
+<h2>Ostatnie checki</h2>
+<div class="bar">
+  {% for b in bar %}
+    <span class="tick {{ 'up' if b.is_up else 'down' }}" title="{{ b.title }}"></span>
+  {% endfor %}
+</div>
+
+<h2>Incydenty</h2>
+{% if not incidents %}
+  <p class="muted">Brak incydentów 🎉</p>
+{% else %}
+<table class="incidents">
+  <thead>
+    <tr><th>Start</th><th>Koniec</th><th>Czas trwania</th><th>Ostatni status</th><th>Błąd</th></tr>
+  </thead>
+  <tbody>
+    {% for inc in incidents %}
+    <tr class="{{ 'ongoing' if inc.ongoing else '' }}">
+      <td>{{ inc.started_at.strftime("%Y-%m-%d %H:%M") }}</td>
+      <td>{% if inc.ended_at %}{{ inc.ended_at.strftime("%Y-%m-%d %H:%M") }}{% else %}<em>trwa</em>{% endif %}</td>
+      <td>{{ inc.duration }}</td>
+      <td>{{ inc.last_status_code if inc.last_status_code is not none else "—" }}</td>
+      <td class="err">{{ inc.last_error or "—" }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}
