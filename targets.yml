@@ -9,3 +9,9 @@ targets:
   - name: Example failing
     url: https://httpstat.us/500
     check_interval_s: 30
+  # Lokalny serwis z docker-compose (service "flaky") — losowo online/offline.
+  - name: Flaky service
+    url: http://flaky:8000
+    check_interval_s: 15
+    fail_threshold: 2
+    timeout_s: 5

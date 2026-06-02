@@ -19,6 +19,18 @@ services:
       - "8080:8080"
     restart: unless-stopped
 
+  # Mały serwis testowy: losowo zwraca 200 albo 503 — czasem online,
+  # czasem nie. Dzięki temu na status page widać realne przejścia UP/DOWN.
+  flaky:
+    image: python:3.13-alpine
+    command: ["python", "/app/server.py"]
+    environment:
+      PORT: "8000"
+      UP_PROBABILITY: "0.6"
+    volumes:
+      - ./flaky/server.py:/app/server.py:ro
+    restart: unless-stopped
+
   db:
     image: postgres:18.1-alpine
     environment:
