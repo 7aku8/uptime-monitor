@@ -1,0 +1,236 @@
+# Tymczasowy deploy uptime-monitora obok scale-app na tym samym K3s.
+# Baza na emptyDir (efemeryczna) — całość znika po `kubectl delete ns uptime-monitor`.
+# Pola ${UPTIME_DOMAIN} podmieniane przez envsubst (patrz instrukcja).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: uptime-monitor
+---
+# Lista monitorowanych stron — w compose montowana jako wolumen, tu jako ConfigMap.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: targets
+  namespace: uptime-monitor
+data:
+  targets.yml: |
+    targets:
+      - name: Politechnika Rzeszowska
+        url: https://w.prz.edu.pl
+        check_interval_s: 60
+        fail_threshold: 2
+        timeout_s: 10
+      - name: P100
+        url: https://p100.io
+      - name: Example failing
+        url: https://httpstat.us/500
+        check_interval_s: 30
+      # Lokalny serwis (Service "flaky") — losowo online/offline.
+      - name: Flaky service
+        url: http://flaky:8000
+        check_interval_s: 15
+        fail_threshold: 2
+        timeout_s: 5
+---
+# Źródło serwisu "flaky" — w compose montowane z ./flaky/server.py.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: flaky-src
+  namespace: uptime-monitor
+data:
+  server.py: |
+    import os
+    import random
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    UP_PROBABILITY = float(os.environ.get("UP_PROBABILITY", "0.6"))
+    PORT = int(os.environ.get("PORT", "8000"))
+
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if random.random() < UP_PROBABILITY:
+                body = b"ok\n"
+                self.send_response(200)
+            else:
+                body = b"service unavailable\n"
+                self.send_response(503)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt: str, *args) -> None:
+            print("flaky %s -> %s" % (self.path, args[1] if len(args) > 1 else "?"))
+
+
+    if __name__ == "__main__":
+        print(f"flaky service start na :{PORT} (UP_PROBABILITY={UP_PROBABILITY})")
+        ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+---
+# Postgres — efemeryczny (emptyDir). Service nazywa się "db" żeby pasować do DATABASE_URL.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: db
+  namespace: uptime-monitor
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: db }
+  template:
+    metadata:
+      labels: { app: db }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:18.1-alpine
+          env:
+            - { name: POSTGRES_USER, value: app }
+            - { name: POSTGRES_PASSWORD, value: app }
+            - { name: POSTGRES_DB, value: monitor }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "app", "-d", "monitor"]
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          volumeMounts:
+            - { name: pgdata, mountPath: /var/lib/postgresql/data }
+      volumes:
+        - name: pgdata
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: db
+  namespace: uptime-monitor
+spec:
+  selector: { app: db }
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+# Serwis testowy "flaky".
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flaky
+  namespace: uptime-monitor
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: flaky }
+  template:
+    metadata:
+      labels: { app: flaky }
+    spec:
+      containers:
+        - name: flaky
+          image: python:3.13-alpine
+          command: ["python", "/app/server.py"]
+          env:
+            - { name: PORT, value: "8000" }
+            - { name: UP_PROBABILITY, value: "0.6" }
+          ports:
+            - containerPort: 8000
+          volumeMounts:
+            - { name: src, mountPath: /app/server.py, subPath: server.py }
+      volumes:
+        - name: src
+          configMap: { name: flaky-src }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: flaky
+  namespace: uptime-monitor
+spec:
+  selector: { app: flaky }
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+# Aplikacja FastAPI. Obraz budowany lokalnie i pushowany do GHCR (patrz instrukcja).
+# Jeśli pakiet GHCR jest prywatny, odkomentuj imagePullSecrets (i utwórz secret ghcr-secret).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: uptime-monitor
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: web }
+  template:
+    metadata:
+      labels: { app: web }
+    spec:
+      # imagePullSecrets:        # odkomentuj jeśli pakiet GHCR jest prywatny
+      #   - name: ghcr-secret
+      initContainers:
+        - name: wait-for-db
+          image: postgres:18.1-alpine
+          command:
+            - sh
+            - -c
+            - "until pg_isready -h db -U app -d monitor; do echo waiting for db; sleep 2; done"
+      containers:
+        - name: web
+          image: ghcr.io/7aku8/uptime-monitor:latest
+          imagePullPolicy: Always
+          env:
+            - { name: DATABASE_URL, value: "postgresql://app:app@db:5432/monitor" }
+            - { name: TARGETS_FILE, value: "/app/targets.yml" }
+            - { name: PUBLIC_BASE_URL, value: "https://${UPTIME_DOMAIN}" }
+          envFrom:
+            - secretRef:
+                name: uptime-secrets
+          ports:
+            - containerPort: 8080
+          volumeMounts:
+            - { name: targets, mountPath: /app/targets.yml, subPath: targets.yml }
+      volumes:
+        - name: targets
+          configMap: { name: targets }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: uptime-monitor
+spec:
+  selector: { app: web }
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+# Ingress + automatyczny TLS z istniejącego cert-managera (ten sam ClusterIssuer co scale-app).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: uptime-ingress
+  namespace: uptime-monitor
+  annotations:
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - ${UPTIME_DOMAIN}
+      secretName: uptime-tls-secret
+  rules:
+    - host: ${UPTIME_DOMAIN}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web
+                port:
+                  number: 80
